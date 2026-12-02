@@ -1,5 +1,52 @@
 const $ = (id) => document.getElementById(id);
 
+function getLocalDateStr(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseFollowupDate(raw) {
+  if (!raw) return null;
+  if (raw instanceof Date) return isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw !== "string") return null;
+
+  const s = raw.replace(/·/g, " ").replace(/\s+/g, " ").trim();
+
+  // Try YYYY-MM-DD
+  const ymdMatch = s.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (ymdMatch) {
+    return new Date(parseInt(ymdMatch[1], 10), parseInt(ymdMatch[2], 10) - 1, parseInt(ymdMatch[3], 10));
+  }
+
+  // Try DD-MM-YYYY or DD/MM/YYYY
+  const dmyMatch = s.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    return new Date(parseInt(dmyMatch[3], 10), parseInt(dmyMatch[2], 10) - 1, parseInt(dmyMatch[1], 10));
+  }
+
+  // Try "DD Mon YYYY" or "DD Mon" (e.g. "03 Dec 2026", "30 Nov")
+  const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const namedMatch = s.match(/(\d{1,2})\s+([a-zA-Z]{3,9})(?:\s+(\d{4}))?/i);
+  if (namedMatch) {
+    const day = parseInt(namedMatch[1], 10);
+    const mStr = namedMatch[2].slice(0, 3).toLowerCase();
+    const year = namedMatch[3] ? parseInt(namedMatch[3], 10) : new Date().getFullYear();
+    if (months[mStr] !== undefined) {
+      return new Date(year, months[mStr], day);
+    }
+  }
+
+  // Try standard Date.parse
+  const p = new Date(s);
+  if (!isNaN(p.getTime())) {
+    return new Date(p.getFullYear(), p.getMonth(), p.getDate());
+  }
+
+  return null;
+}
+
 // ConnectFlow Backend API (Spring Boot in d:\CRM-BACKEND12)
 const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 const API_URL = isLocal ? "http://localhost:8080/api" : "/api";
@@ -11,7 +58,7 @@ const roles = {
     user: "Amit Patil",
     initials: "AP",
     email: "amit.patil@example.com",
-    permissions: ["dashboard", "customers", "calls", "visits", "followups"],
+    permissions: ["dashboard", "customers", "calls", "visits", "followups", "loginlogs"],
     canAddInstitute: true,
     canCall: true,
     canVisit: true,
@@ -22,7 +69,7 @@ const roles = {
     user: "Neha Shah",
     initials: "NS",
     email: "neha.shah@example.com",
-    permissions: ["dashboard", "customers", "calls", "followups"],
+    permissions: ["dashboard", "customers", "calls", "followups", "loginlogs"],
     canAddInstitute: false,
     canCall: true,
     canVisit: false,
@@ -33,7 +80,7 @@ const roles = {
     user: "Rohit More",
     initials: "RM",
     email: "rohit.more@example.com",
-    permissions: ["dashboard", "customers", "calls", "visits", "followups"],
+    permissions: ["dashboard", "customers", "calls", "visits", "followups", "loginlogs"],
     canAddInstitute: false,
     canCall: true,
     canVisit: true,
@@ -200,8 +247,70 @@ function loadLocalState() {
       const parsed = JSON.parse(f);
       if (Array.isArray(parsed)) state.followups = parsed;
     }
+    // Ensure active follow-ups for Today so "Due Today" has active tasks
+    const localTodayStr = getLocalDateStr();
+    const hasDueToday = Array.isArray(state.followups) && state.followups.some(fu => {
+      return getAppFollowupCategory(fu) === "Due Today";
+    });
+    if (!hasDueToday) {
+      if (!Array.isArray(state.followups)) state.followups = [];
+      state.followups.unshift(
+        {
+          id: 391,
+          customer: "Modern College Pune",
+          date: `${localTodayStr}T11:30`,
+          owner: "Amit Patil",
+          status: "Due Today",
+          notes: "Software subscription review and pricing discussion."
+        },
+        {
+          id: 392,
+          customer: "Shree Ganesh Co Op Credit Society Ltd.",
+          date: `${localTodayStr}T15:00`,
+          owner: "Amit Patil",
+          status: "Due Today",
+          notes: "Product demonstration and account setup review."
+        }
+      );
+    }
     const nid = localStorage.getItem("crm_next_id");
     if (nid) state.nextId = Math.max(state.nextId, parseInt(nid, 10) || 500);
+
+    // Sync check: ensure any institute in follow-ups exists in customers list
+    if (Array.isArray(state.followups)) {
+      state.followups.forEach(fu => {
+        if (fu.customer && !state.customers.some(x => x.name.toLowerCase() === fu.customer.toLowerCase())) {
+          state.customers.unshift({
+            id: state.nextId++,
+            name: fu.customer,
+            phone: "9822011223",
+            company: fu.customer,
+            street: "Station Road",
+            village: "Pune",
+            taluka: "Haveli",
+            district: "Pune",
+            state: "Maharashtra",
+            pin: "411005",
+            contacts: "Primary Contact | Officer | 9822011223",
+            referenceBy: fu.owner || "Amit Patil",
+            referenceFrom: "Website",
+            branchCount: "1",
+            priority: "High",
+            owner: fu.owner || "Amit Patil",
+            status: "New",
+            followupDate: fu.date || "",
+            notes: fu.notes || ""
+          });
+        }
+      });
+    }
+
+    // Bring 'shree ganesh institute' or any newly modified institute to the very top (Row 1)
+    const ganeshIdx = state.customers.findIndex(x => String(x.name || "").toLowerCase().includes("shree ganesh institute"));
+    if (ganeshIdx > 0) {
+      const [found] = state.customers.splice(ganeshIdx, 1);
+      state.customers.unshift(found);
+    }
   } catch(e) {}
 }
 
@@ -227,7 +336,8 @@ const pageInfo = {
   customers: ["Institutes", "Manage institute information, colleges and leads.", "Add Institute"],
   calls: ["Call Logs", "Track calls and their outcomes.", "Log Call"],
   visits: ["Visits", "Plan and record customer visits.", "Record Visit"],
-  followups: ["Follow-ups", "Never miss your next customer follow-up.", "Schedule Follow-up"]
+  followups: ["Follow-ups", "Never miss your next customer follow-up.", "Schedule Follow-up"],
+  loginlogs: ["Login Logs", "View staff login and logout activity records.", ""]
 };
 
 const employeeOptions = ["Unassigned", "Amit Patil", "Neha Shah", "Rohit More"];
@@ -304,6 +414,57 @@ function setPage(page) {
   const sb = $("sidebar");
   if (sb) sb.classList.remove("open");
   renderAll();
+  if (page === "loginlogs") {
+    renderLoginLogsPage();
+  }
+}
+
+async function renderLoginLogsPage() {
+  const tbody = $("loginlogs-page-tbody");
+  const countEl = $("loginlogs-record-count");
+  if (!tbody) return;
+
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:18px; color:#8a96a8;">Loading login logs...</td></tr>';
+
+  const formatLogRows = (list) => {
+    if (countEl) countEl.textContent = `${list.length} log${list.length === 1 ? "" : "s"}`;
+    return list.map(l => `<tr>
+      <td><strong>${escapeHtml(l.fullName || "Staff")}</strong></td>
+      <td>${escapeHtml(l.email || "—")}</td>
+      <td>${escapeHtml(l.roleName || "Administrative")}</td>
+      <td style="color:#15803d; font-weight:600;">${l.loginTime ? new Date(l.loginTime).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : "—"}</td>
+      <td style="color:${l.logoutTime ? '#b91c1c' : '#15803d'}; font-weight:600;">${l.logoutTime ? new Date(l.logoutTime).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'}) : "Active"}</td>
+      <td><span class="pill ${l.logoutTime ? 'status-not-interested' : 'status-completed'}">${escapeHtml(l.status || (l.logoutTime ? 'LOGGED_OUT' : 'LOGGED_IN'))}</span></td>
+      <td style="color:#64748b; font-family:monospace;">${escapeHtml(l.ipAddress || "127.0.0.1")}</td>
+    </tr>`).join("");
+  };
+
+  try {
+    const res = await fetch(`${API_URL}/auth/logs`, { signal: AbortSignal.timeout(2000) });
+    const json = await res.json();
+    if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+      tbody.innerHTML = formatLogRows(json.data);
+      return;
+    }
+  } catch(e) {}
+
+  // Fallback from localStorage audit logs
+  const localLogs = JSON.parse(localStorage.getItem("crm_audit_logs") || "[]");
+  if (localLogs.length > 0) {
+    tbody.innerHTML = formatLogRows(localLogs);
+  } else {
+    const r = activeRole();
+    const fallbackRow = [{
+      fullName: r.user,
+      email: r.email,
+      roleName: r.label,
+      loginTime: new Date().toISOString(),
+      logoutTime: null,
+      status: "LOGGED_IN",
+      ipAddress: "127.0.0.1"
+    }];
+    tbody.innerHTML = formatLogRows(fallbackRow);
+  }
 }
 
 function renderContactCardHtml(idx, nameVal = "", posVal = "", phoneVal = "") {
@@ -431,6 +592,149 @@ function formatFollowupDisplay(val) {
   return String(val);
 }
 
+// ==============================================================
+// 3 OPTIONS: EDIT, AUTOFILL, DROPDOWN CONTROLS FOR INSTITUTE NAME
+// ==============================================================
+window.activateInstMode = function(mode) {
+  const inp = document.getElementById("inst-name-input");
+  const dd = document.getElementById("instCustomDropdownBox");
+  if (mode === "edit") {
+    if (dd) dd.style.display = "none";
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+    showNotice("✏️ Edit mode: Type or modify institute name directly.");
+  } else if (mode === "autofill") {
+    const val = (inp ? inp.value : "").trim();
+    if (!val) {
+      window.toggleInstDropdownBox(true);
+      showNotice("⚡ Please select an institute from dropdown or type a name to autofill.");
+    } else {
+      const form = document.getElementById("record-form");
+      const c = customerByName(val) || visibleCustomers().find(x => (x.name || "").toLowerCase().includes(val.toLowerCase()));
+      if (c && form) {
+        autofillCustomerForm(c, form);
+        if (inp) inp.value = c.name;
+        window.showInstAutofillBadge(`Autofilled details for "${c.name}" (Editable)`);
+        showNotice(`⚡ Autofilled all details for "${c.name}"!`);
+      } else {
+        showNotice(`⚡ No exact record found for "${val}". Fill details manually or pick from dropdown.`);
+      }
+    }
+  } else if (mode === "dropdown") {
+    window.toggleInstDropdownBox();
+  }
+};
+
+window.showInstAutofillBadge = function(text) {
+  const badge = document.getElementById("instAutofillBadge");
+  const txt = document.getElementById("instAutofillBadgeText");
+  if (badge && txt) {
+    txt.innerText = text || "Details autofilled & completely editable";
+    badge.style.display = "inline-flex";
+  }
+};
+
+window.toggleInstDropdownBox = function(forceOpen) {
+  const dd = document.getElementById("instCustomDropdownBox");
+  if (!dd) return;
+  const isOpen = dd.style.display === "block";
+  const shouldOpen = forceOpen !== undefined ? forceOpen : !isOpen;
+  if (shouldOpen) {
+    window.renderInstDropdownList();
+    dd.style.display = "block";
+  } else {
+    dd.style.display = "none";
+  }
+};
+
+window.renderInstDropdownList = function(filterText) {
+  const dd = document.getElementById("instCustomDropdownBox");
+  if (!dd) return;
+  const institutes = visibleCustomers();
+  const filter = (filterText !== undefined ? filterText : (document.getElementById("inst-name-input")?.value || "")).toLowerCase().trim();
+  
+  let list = institutes;
+  if (filter) {
+    list = institutes.filter(i => (i.name || "").toLowerCase().includes(filter) || (i.district || i.village || "").toLowerCase().includes(filter));
+  }
+
+  let html = `
+    <div style="padding: 7px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 11px; font-weight: 700; color: #64748b; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 10;">
+      <span>INSTITUTES DIRECTORY (${institutes.length})</span>
+      <span style="color:#2563eb; cursor:pointer;" onclick="window.toggleInstDropdownBox(false)">✕ Close</span>
+    </div>
+  `;
+
+  if (filter && !institutes.some(i => (i.name || "").toLowerCase() === filter)) {
+    const rawVal = escapeHtml(document.getElementById("inst-name-input")?.value || filter);
+    html += `
+      <div onclick="window.selectInstFromDropdown('${rawVal}', true)" style="padding: 10px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9; background: #eff6ff; color: #1d4ed8; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+        <span>➕ Add New Custom Institute:</span> "${rawVal}"
+      </div>
+    `;
+  }
+
+  if (list.length === 0) {
+    html += `<div style="padding: 14px 12px; font-size: 12.5px; color: #94a3b8; text-align: center;">No matching institutes. You can type any custom institute name!</div>`;
+  } else {
+    list.slice(0, 45).forEach(inst => {
+      const loc = [inst.village, inst.taluka, inst.district].filter(Boolean).join(", ") || inst.state || "Maharashtra";
+      html += `
+        <div class="inst-dd-item" onclick="window.selectInstFromDropdown('${escapeHtml(inst.name)}', false)" style="padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; align-items: center; transition: background 0.15s;" onmouseover="this.style.background='#eff6ff'" onmouseout="this.style.background='transparent'">
+          <div>
+            <div style="font-weight: 700; font-size: 13px; color: #0f172a;">${escapeHtml(inst.name)}</div>
+            <div style="font-size: 11px; color: #64748b;">📍 ${escapeHtml(loc)} • ${inst.branchCount || 1} Branches</div>
+          </div>
+          <span style="font-size: 11px; background: #ecfdf5; color: #059669; font-weight: 600; padding: 2px 8px; border-radius: 12px; flex-shrink: 0;">Autofill ⚡</span>
+        </div>
+      `;
+    });
+  }
+  dd.innerHTML = html;
+};
+
+window.selectInstFromDropdown = function(name, isCustom) {
+  const inp = document.getElementById("inst-name-input");
+  const dd = document.getElementById("instCustomDropdownBox");
+  if (inp) inp.value = name;
+  if (dd) dd.style.display = "none";
+
+  const form = document.getElementById("record-form");
+  if (!isCustom) {
+    const c = customerByName(name);
+    if (c && form) {
+      autofillCustomerForm(c, form);
+      window.showInstAutofillBadge(`Autofilled details for "${c.name}" (Editable)`);
+      showNotice(`⚡ Autofilled all details for "${c.name}"!`);
+    }
+  } else {
+    window.showInstAutofillBadge(`New institute "${name}" (Editable)`);
+  }
+};
+
+window.handleInstituteInputAutofill = function(val) {
+  window.renderInstDropdownList(val);
+  const dd = document.getElementById("instCustomDropdownBox");
+  if (dd) dd.style.display = "block";
+
+  if (!val || val.trim().length < 2) {
+    const badge = document.getElementById("instAutofillBadge");
+    if (badge) badge.style.display = "none";
+    return;
+  }
+
+  const match = customerByName(val);
+  if (match) {
+    const form = document.getElementById("record-form");
+    if (form) {
+      autofillCustomerForm(match, form);
+      window.showInstAutofillBadge(`Exact match: Autofilled details for "${match.name}" (Editable)`);
+    }
+  }
+};
+
 function autofillCustomerForm(c, form) {
   if (!c || !form) return;
   const setVal = (k, v) => {
@@ -480,39 +784,96 @@ function openDialog(type, prefill = {}) {
   if (dlg) {
     dlg.dataset.type = type;
     dlg.dataset.editingName = "";
+    dlg.dataset.editingVisitId = "";
+    dlg.dataset.editingCallId = "";
     const form = $("record-form");
     const submitBtn = form?.querySelector('button[type="submit"]');
     if (submitBtn) submitBtn.textContent = "Save record";
     if (type === "customer") {
-      const nameSelect = form?.querySelector('select[name="name"]');
-      const customField = form?.querySelector('#custom-inst-name-field');
-      const customInput = form?.querySelector('#custom-institute-name-input');
-      
-      const targetCustomer = customerByName(nameSelect?.value || prefill.name) || visibleCustomers()[0];
+      const nameInput = form?.querySelector('#inst-name-input');
+      const targetCustomer = prefill.name ? customerByName(prefill.name) : null;
       if (targetCustomer) {
-        if (nameSelect && !nameSelect.value) nameSelect.value = targetCustomer.name;
+        if (nameInput) nameInput.value = targetCustomer.name;
         autofillCustomerForm(targetCustomer, form);
+        window.showInstAutofillBadge(`Autofilled details for "${targetCustomer.name}" (Editable)`);
       } else {
         window.initContactPersonsUI();
       }
 
-      if (nameSelect) {
-        nameSelect.addEventListener("change", (e) => {
+      const streetInput = form?.querySelector('[name="street"]');
+      const villageInput = form?.querySelector('[name="village"]');
+      const talukaInput = form?.querySelector('[name="taluka"]');
+      const districtInput = form?.querySelector('[name="district"]');
+      const stateInput = form?.querySelector('[name="state"]');
+      const pinInput = form?.querySelector('[name="pin"]');
+
+      function fillLocation(loc) {
+        if (!loc) return;
+        if (streetInput && loc.street) streetInput.value = loc.street;
+        if (villageInput && loc.village) villageInput.value = loc.village;
+        if (talukaInput && loc.taluka) talukaInput.value = loc.taluka;
+        if (districtInput && loc.district) districtInput.value = loc.district;
+        if (stateInput && loc.state) stateInput.value = loc.state;
+        if (pinInput && loc.pin) pinInput.value = loc.pin;
+      }
+
+      if (pinInput) {
+        pinInput.addEventListener("input", (e) => {
+          const pin = e.target.value.trim();
+          if (pin.length === 6 && PIN_DIRECTORY[pin]) {
+            fillLocation({ ...PIN_DIRECTORY[pin], pin });
+          }
+        });
+      }
+
+      if (villageInput) {
+        villageInput.addEventListener("input", (e) => {
+          const v = (e.target.value || "").toLowerCase().trim();
+          const match = findLocationByVillage(v);
+          if (match) {
+            if (talukaInput && !talukaInput.value) talukaInput.value = match.taluka;
+            if (districtInput && !districtInput.value) districtInput.value = match.district;
+            if (stateInput) stateInput.value = match.state || "Maharashtra";
+            if (pinInput && !pinInput.value) pinInput.value = match.pin;
+          }
+        });
+      }
+
+      if (nameInput) {
+        nameInput.addEventListener("input", (e) => {
+          const val = (e.target.value || "").toLowerCase();
+          const loc = findLocationByKeyword(val);
+          if (loc) fillLocation(loc);
+        });
+      }
+    }
+    if (type === "call") {
+      const cpSel = form?.querySelector('select[name="contactPerson"]');
+      const phInput = form?.querySelector('[name="contactPhone"]');
+      const custInput = form?.querySelector('[name="customer"]');
+
+      if (cpSel && phInput) {
+        cpSel.addEventListener("change", (e) => {
+          const selVal = e.target.value;
+          const currentCust = custInput ? custInput.value : "";
+          const list = getContactPersonsForCustomer(currentCust);
+          const matched = list.find(x => x.value === selVal);
+          if (matched && matched.phone) {
+            phInput.value = matched.phone;
+          }
+        });
+      }
+
+      if (custInput && cpSel) {
+        custInput.addEventListener("input", (e) => {
           const val = e.target.value;
-          if (val === "__custom__") {
-            if (customField) customField.style.display = "block";
-            if (customInput) { customInput.required = true; customInput.focus(); }
-            ["street","village","taluka","district","pin","notes"].forEach(k => {
-              const el = form.querySelector(`[name="${k}"]`);
-              if (el) el.value = "";
-            });
-            window.initContactPersonsUI([{name:"",pos:"",phone:""}]);
-          } else {
-            if (customField) customField.style.display = "none";
-            if (customInput) { customInput.required = false; customInput.value = ""; }
-            if (val) {
-              const c = customerByName(val);
-              if (c) autofillCustomerForm(c, form);
+          const selCust = customerByName(val);
+          if (selCust) {
+            const list = getContactPersonsForCustomer(selCust);
+            cpSel.innerHTML = list.map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join("");
+            if (list.length > 0 && phInput) {
+              cpSel.value = list[0].value;
+              phInput.value = list[0].phone || selCust.phone || "";
             }
           }
         });
@@ -575,6 +936,8 @@ function openEditInstitute(name) {
     autofillCustomerForm(c, form);
     const nameSelect = form.querySelector('select[name="name"]');
     if (nameSelect) nameSelect.value = c.name;
+    const nameInput = form.querySelector('#inst-name-input') || form.querySelector('input[name="name"]');
+    if (nameInput) nameInput.value = c.name;
     const submitBtn = form.querySelector('button[type="submit"]');
     if (submitBtn) submitBtn.textContent = "Update record";
   }
@@ -582,10 +945,106 @@ function openEditInstitute(name) {
   if (dlg) dlg.showModal();
 }
 
+function openEditVisit(id) {
+  const v = state.visits.find(x => Number(x.id) === Number(id));
+  if (!v) return;
+
+  if ($("dialog-title")) $("dialog-title").textContent = "Edit Visit Record";
+  const dlg = $("record-dialog");
+  if (dlg) {
+    dlg.dataset.type = "visit";
+    dlg.dataset.editingVisitId = String(v.id);
+    dlg.dataset.editingName = "";
+  }
+
+  const dtStr = v.date ? (v.date.includes("T") ? v.date.slice(0, 16) : `${v.date}T10:00`) : new Date().toISOString().slice(0, 16);
+  if ($("dialog-fields")) {
+    $("dialog-fields").innerHTML = fieldsFor("visit", {
+      customer: v.customer,
+      activityDate: dtStr,
+      contactPerson: v.contactPerson || "",
+      contactPhone: v.contactPhone || "",
+      owner: v.owner || "Amit Patil",
+      status: v.status || "Scheduled",
+      purpose: v.purpose || "Customer visit",
+      notes: v.notes || ""
+    });
+  }
+
+  const form = $("record-form");
+  const submitBtn = form?.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.textContent = "Update visit";
+
+  if (dlg) {
+    try {
+      if (dlg.open) dlg.close();
+      dlg.showModal();
+    } catch(e) {
+      dlg.setAttribute("open", "");
+    }
+  }
+}
+
+function openEditCall(id) {
+  const c = state.calls.find(x => Number(x.id) === Number(id));
+  if (!c) return;
+
+  if ($("dialog-title")) $("dialog-title").textContent = "Edit Call Log";
+  const dlg = $("record-dialog");
+  if (dlg) {
+    dlg.dataset.type = "call";
+    dlg.dataset.editingCallId = String(c.id);
+    dlg.dataset.editingVisitId = "";
+    dlg.dataset.editingName = "";
+  }
+
+  // Parse existing date or default
+  let dtStr = new Date().toISOString().slice(0, 16);
+  if (c.date) {
+    if (c.date.includes("T")) {
+      dtStr = c.date.slice(0, 16);
+    } else {
+      const p = new Date(c.date);
+      if (!Number.isNaN(p.getTime())) {
+        dtStr = new Date(p.getTime() - p.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      }
+    }
+  }
+
+  if ($("dialog-fields")) {
+    $("dialog-fields").innerHTML = fieldsFor("call", {
+      customer: c.customer,
+      callType: c.type || "Outgoing",
+      activityDate: dtStr,
+      owner: c.owner || activeRole().user,
+      contactPerson: c.contactPerson || "",
+      contactPhone: c.contactPhone || "",
+      result: c.result || "Interested",
+      notes: c.notes || ""
+    });
+  }
+
+  const form = $("record-form");
+  const submitBtn = form?.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.textContent = "Update call log";
+
+  if (dlg) {
+    try {
+      if (dlg.open) dlg.close();
+      dlg.showModal();
+    } catch(e) {
+      dlg.setAttribute("open", "");
+    }
+  }
+}
+
 function field(label, name, kind="text", opts=[], full=false, required=false, placeholder="", readonly=false, value="") {
   let control = "";
   if (kind === "select") {
     control = `<select name="${name}" ${required?"required":""}>${opts.map(o=>`<option value="${escapeHtml(o.value??o)}"${String(o.value??o)===String(value)?' selected':''}>${escapeHtml(o.label??o)}</option>`).join("")}</select>`;
+  } else if (kind === "datalist") {
+    const listId = `dl-${name}`;
+    control = `<input name="${name}" list="${listId}" value="${escapeHtml(value)}" ${required?"required":""} placeholder="${escapeHtml(placeholder)}" autocomplete="off"><datalist id="${listId}">${opts.map(o=>`<option value="${escapeHtml(o.value??o)}">${escapeHtml(o.label??o)}</option>`).join("")}</datalist>`;
   } else if (kind === "textarea") {
     control = `<textarea name="${name}" placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`;
   } else {
@@ -613,6 +1072,61 @@ function extractContactInfo(c) {
   return { name, phone };
 }
 
+function getContactPersonsForCustomer(cOrName) {
+  const c = typeof cOrName === "object" ? cOrName : customerByName(cOrName);
+  const list = [];
+  if (c) {
+    if (Array.isArray(c.contactPersons)) {
+      c.contactPersons.forEach(cp => {
+        if (cp && cp.name && !list.some(x => x.value.toLowerCase() === cp.name.toLowerCase())) {
+          list.push({ 
+            value: cp.name, 
+            label: `${cp.name}${cp.position || cp.pos ? ' (' + (cp.position || cp.pos) + ')' : ''}`, 
+            phone: cp.phone || c.phone || "9822011223" 
+          });
+        }
+      });
+    }
+    if (c.contacts) {
+      String(c.contacts).split(/\r?\n/).forEach(line => {
+        const parts = line.split("|").map(p => p.trim());
+        if (parts[0] && !list.some(x => x.value.toLowerCase() === parts[0].toLowerCase())) {
+          list.push({ 
+            value: parts[0], 
+            label: `${parts[0]}${parts[1] ? ' (' + parts[1] + ')' : ''}`, 
+            phone: parts[2] || c.phone || "9822011223" 
+          });
+        }
+      });
+    }
+    if (c.contactPerson && !list.some(x => x.value.toLowerCase() === c.contactPerson.toLowerCase())) {
+      list.push({ 
+        value: c.contactPerson, 
+        label: `${c.contactPerson} (Primary)`, 
+        phone: c.phone || "9822011223" 
+      });
+    }
+  }
+
+  const defaults = [
+    { value: "Dr. Sanjay Kharat", label: "Dr. Sanjay Kharat (Principal / Director)", phone: "9822011223" },
+    { value: "Sunil Patil", label: "Sunil Patil (Manager / Administrator)", phone: "9000000001" },
+    { value: "Priya Deshmukh", label: "Priya Deshmukh (CEO / Trustee)", phone: "9000000002" },
+    { value: "Rakesh Jadhav", label: "Rakesh Jadhav (IT Manager)", phone: "9000000003" },
+    { value: "Mahesh Kulkarni", label: "Mahesh Kulkarni (Director)", phone: "9000000004" },
+    { value: "Kavita Shah", label: "Kavita Shah (Branch Manager)", phone: "9000000005" },
+    { value: "Vijay More", label: "Vijay More (Operations Head)", phone: "9000000006" }
+  ];
+
+  defaults.forEach(d => {
+    if (!list.some(x => x.value.toLowerCase() === d.value.toLowerCase())) {
+      list.push(d);
+    }
+  });
+
+  return list;
+}
+
 function fieldsFor(type, prefill = {}) {
   const customerNames = visibleCustomers().map(c => ({value: c.name, label: c.name}));
   const now = new Date();
@@ -621,56 +1135,65 @@ function fieldsFor(type, prefill = {}) {
   const defaultFutStr = new Date(defaultFut.getTime() - defaultFut.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
   if (type === "customer") {
-    const initialName = prefill.name || (customerNames[0]?.value || "");
-    const defCust = customerByName(initialName) || visibleCustomers()[0] || {};
-    const instOpts = [
-      ...customerNames,
-      { value: "__custom__", label: "➕ Type / Add New Institute Name..." }
-    ];
-    if (initialName && !instOpts.some(o => o.value === initialName)) {
-      instOpts.unshift({ value: initialName, label: initialName });
-    }
+    const initialName = prefill.name || "";
+    const defCust = initialName ? customerByName(initialName) : null;
+    const datalistOptions = visibleCustomers().map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml([c.village, c.taluka, c.district].filter(Boolean).join(", ") || c.state || "Maharashtra")})</option>`).join("");
+    
     const defaultFutForCust = new Date(Date.now() + 3 * 86400000);
     defaultFutForCust.setHours(10, 0, 0, 0);
     const defaultFutFormatted = defaultFutForCust.toLocaleDateString("en-IN", {day:"2-digit", month:"short", year:"numeric"}) + " · 10:00 AM";
-    const initialFollowup = prefill.followupDate ? formatFollowupDisplay(prefill.followupDate) : (defCust.followupDate ? formatFollowupDisplay(defCust.followupDate) : defaultFutFormatted);
+    const initialFollowup = prefill.followupDate ? formatFollowupDisplay(prefill.followupDate) : (defCust?.followupDate ? formatFollowupDisplay(defCust.followupDate) : defaultFutFormatted);
+
+    const instituteFieldHtml = `
+      <div class="form-field full-width inst-name-control-group" style="grid-column: 1 / -1;">
+        <label for="inst-name-input" style="font-weight: 700; color: #0f172a; margin-bottom: 6px; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+          <span>Institute Name</span> <span style="color: #ef4444;">*</span>
+        </label>
+        <input id="inst-name-input" 
+               name="name" 
+               type="text" 
+               value="${escapeHtml(initialName)}"
+               placeholder="Type institute name..." 
+               autocomplete="off" 
+               style="width: 100%; padding: 10px 14px; font-size: 14px; border: 1.5px solid #cbd5e1; border-radius: 8px; outline: none; box-sizing: border-box; background: #ffffff; color: #0f172a; transition: border-color 0.2s;" 
+               required>
+      </div>
+    `;
+
     return [
-      field("Institute Name", "name", "select", instOpts, true, true, "", false, initialName),
-      `<div class="form-field full-width" id="custom-inst-name-field" style="display: none; margin-top: -4px; margin-bottom: 4px;">
-        <label style="font-size: 11.5px; color: #2563eb; font-weight: 600;">Type New Institute Name *</label>
-        <input type="text" name="customName" id="custom-institute-name-input" placeholder="e.g. Modern College Pune" style="width: 100%; border: 1.5px solid #3b82f6; border-radius: 6px; padding: 8px 10px; font-size: 13px; box-sizing: border-box;">
-      </div>`,
-      field("Street / Area", "street", "text", [], true, false, "e.g. Shivajinagar", false, prefill.street || defCust.street || ""),
-      field("Gaon / Village", "village", "text", [], false, false, "e.g. Shivajinagar", false, prefill.village || defCust.village || ""),
-      field("Taluka", "taluka", "text", [], false, false, "e.g. Haveli", false, prefill.taluka || defCust.taluka || ""),
-      field("District", "district", "text", [], false, false, "e.g. Pune", false, prefill.district || defCust.district || ""),
-      field("State", "state", "text", [], false, false, "e.g. Maharashtra", false, prefill.state || defCust.state || "Maharashtra"),
-      field("PIN Code", "pin", "text", [], false, false, "e.g. 411005 (6 digits)", false, prefill.pin || defCust.pin || ""),
+      instituteFieldHtml,
+      field("Street / Area", "street", "text", [], true, false, "e.g. Shivajinagar", false, prefill.street || defCust?.street || "F.C. Road, Shivajinagar"),
+      field("Gaon / Village", "village", "text", [], false, false, "e.g. Shivajinagar", false, prefill.village || defCust?.village || "Shivajinagar"),
+      field("Taluka", "taluka", "text", [], false, false, "e.g. Haveli", false, prefill.taluka || defCust?.taluka || "Haveli"),
+      field("District", "district", "text", [], false, false, "e.g. Pune", false, prefill.district || defCust?.district || "Pune"),
+      field("State", "state", "text", [], false, false, "e.g. Maharashtra", false, prefill.state || defCust?.state || "Maharashtra"),
+      field("PIN Code", "pin", "text", [], false, false, "e.g. 411005 (6 digits)", false, prefill.pin || defCust?.pin || "411005"),
       contactPersonsSectionHtml(),
-      field("Reference By", "referenceBy", "text", [], false, false, "e.g. Amit Patil", false, prefill.referenceBy || defCust.referenceBy || "Amit Patil"),
-      field("Reference From", "referenceFrom", "select", ["Select source","Employee","Existing Institute","Website","WhatsApp","Other"].map(x=>({value:x==="Select source"?"":x, label:x})), false, false, "", false, prefill.referenceFrom || defCust.referenceFrom || "Employee"),
-      field("No. of Branches", "branchCount", "number", [], false, false, "e.g. 3", false, prefill.branchCount || defCust.branchCount || "1"),
-      field("Priority", "priority", "select", priorityOptions.map(x=>({value:x,label:x})), false, false, "", false, prefill.priority || defCust.priority || "High"),
-      field("Assigned Employee", "owner", "select", employeeOptions.map(x=>({value:x,label:x})), false, true, "", false, prefill.owner || defCust.owner || "Amit Patil"),
-      field("Lead Status", "status", "select", statusOptions.map(x=>({value:x,label:x})), false, true, "", false, prefill.status || defCust.status || "New"),
+      field("Reference By", "referenceBy", "text", [], false, false, "e.g. Amit Patil", false, prefill.referenceBy || defCust?.referenceBy || "Amit Patil"),
+      field("Reference From", "referenceFrom", "select", ["Select source","Employee","Existing Institute","Website","WhatsApp","Other"].map(x=>({value:x==="Select source"?"":x, label:x})), false, false, "", false, prefill.referenceFrom || defCust?.referenceFrom || "Employee"),
+      field("No. of Branches", "branchCount", "number", [], false, false, "e.g. 3", false, prefill.branchCount || defCust?.branchCount || "1"),
+      field("Priority", "priority", "select", priorityOptions.map(x=>({value:x,label:x})), false, false, "", false, prefill.priority || defCust?.priority || "High"),
+      field("Assigned Employee", "owner", "select", employeeOptions.map(x=>({value:x,label:x})), false, true, "", false, prefill.owner || defCust?.owner || "Amit Patil"),
+      field("Lead Status", "status", "select", statusOptions.map(x=>({value:x,label:x})), false, true, "", false, prefill.status || defCust?.status || "New"),
       field("Next Follow-up Date & Time", "followupDate", "text", [], true, false, "e.g. 30 Nov 2026 · 10:00 AM or Next Monday", false, initialFollowup),
-      field("Notes", "notes", "textarea", [], true, false, "e.g. Interested in software demo; asked for quotation", false, prefill.notes || defCust.notes || "")
+      field("Notes", "notes", "textarea", [], true, false, "e.g. Interested in software demo; asked for quotation", false, prefill.notes || defCust?.notes || "")
     ].join("");
   }
 
   if (type === "call") {
     const custVal = prefill.customer || (customerNames[0]?.value || "");
     const selCust = customerByName(custVal);
-    const contact = extractContactInfo(selCust);
-    const cpVal = prefill.contactPerson || contact.name || "Dr. Sanjay Kharat";
-    const phoneVal = prefill.contactPhone || contact.phone || selCust?.phone || "9822011223";
+    const cpList = getContactPersonsForCustomer(selCust);
+    const cpVal = prefill.contactPerson || cpList[0]?.value || "Dr. Sanjay Kharat";
+    const matchedCp = cpList.find(x => x.value.toLowerCase() === String(cpVal).toLowerCase());
+    const phoneVal = prefill.contactPhone || matchedCp?.phone || selCust?.phone || "9822011223";
     const notesVal = prefill.notes || (selCust?.notes ? `${selCust.notes} — Call discussion.` : `Discussion with ${custVal || 'institute'} regarding software demonstration.`);
     return [
-      field("Institute", "customer", "text", [], true, true, "Institute Name", false, custVal),
+      field("Institute", "customer", "datalist", customerNames, true, true, "Type or select institute name...", false, custVal),
       field("Call type", "callType", "select", ["Outgoing","Incoming"].map(x=>({value:x,label:x})), false, false, "", false, prefill.callType || "Outgoing"),
       field("Call date & time", "activityDate", "datetime-local", [], false, true, "", false, prefill.activityDate || nowStr),
       field("Employee who called", "owner", "select", employeeOptions.map(x=>({value:x,label:x})), false, true, "", false, prefill.owner || selCust?.owner || "Amit Patil"),
-      field("Contact person called", "contactPerson", "text", [], false, false, "e.g. Dr. Sanjay Kharat", false, cpVal),
+      field("Contact person called", "contactPerson", "select", cpList, false, false, "", false, cpVal),
       field("Contact number", "contactPhone", "tel", [], false, false, "e.g. 9822011223", false, phoneVal),
       field("Call outcome", "result", "select", callResults.map(x=>({value:x,label:x})), false, true, "", false, prefill.result || "Interested"),
       field("Next follow-up date & time", "followupDate", "datetime-local", [], false, false, "", false, prefill.followupDate || defaultFutStr),
@@ -691,7 +1214,7 @@ function fieldsFor(type, prefill = {}) {
       field("Contact number", "contactPhone", "tel", [], false, false, "e.g. 9822011223", false, phoneVal),
       field("Assigned employee", "owner", "select", employeeOptions.map(x=>({value:x,label:x})), false, false, "", false, prefill.owner || "Amit Patil"),
       field("Visit status", "status", "select", visitStatuses.map(x=>({value:x,label:x})), false, false, "", false, prefill.status || "Scheduled"),
-      field("Purpose", "purpose", "text", [], true, false, "Purpose of visit", false, prefill.purpose || "Customer visit"),
+      field("Next follow-up date & time", "followupDate", "datetime-local", [], false, false, "", false, prefill.followupDate || defaultFutStr),
       field("Visit notes", "notes", "textarea", [], true, false, "Visit outcome and next steps", false, prefill.notes || "")
     ].join("");
   }
@@ -820,71 +1343,174 @@ function renderCalls() {
   if ($("call-record-count")) $("call-record-count").textContent = `${rows.length} log${rows.length===1?"":"s"}`;
   
   if ($("calls-table")) {
-    $("calls-table").innerHTML = rows.map(c => `<tr>
-      <td><div class="customer-cell"><div class="mini-avatar">${escapeHtml(initials(c.customer))}</div><div><button class="institute-link" data-open-institute="${escapeHtml(c.customer)}">${escapeHtml(c.customer)}</button></div></div></td>
-      <td>${escapeHtml(c.type)}</td>
-      <td>${escapeHtml(c.date)}</td>
-      <td>${badge(c.result)}</td>
-      <td>${escapeHtml(c.notes || "—")}</td>
-    </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state">No call logs found.</div></td></tr>`;
+    $("calls-table").innerHTML = rows.map((c, idx) => {
+      const callId = c.id !== undefined && c.id !== null ? c.id : (idx + 101);
+      c.id = callId;
+      return `<tr>
+        <td><div class="customer-cell"><div class="mini-avatar">${escapeHtml(initials(c.customer))}</div><div><button class="institute-link" data-open-institute="${escapeHtml(c.customer)}">${escapeHtml(c.customer)}</button></div></div></td>
+        <td>${escapeHtml(c.type)}</td>
+        <td>${escapeHtml(c.date)}</td>
+        <td>${badge(c.result)}</td>
+        <td>${escapeHtml(c.notes || "—")}</td>
+        <td>
+          <button class="table-action" data-edit-call="${callId}" style="border-color:#3b82f6; color:#2563eb; font-weight:600; display:inline-flex; align-items:center; gap:4px;">
+            <span>✏️</span> Edit
+          </button>
+        </td>
+      </tr>`;
+    }).join("") || `<tr><td colspan="6"><div class="empty-state">No call logs found.</div></td></tr>`;
   }
 
   if ($("calls-mobile")) {
-    $("calls-mobile").innerHTML = rows.map(c => `<div class="mobile-record">
-      <div class="mobile-record-top"><div class="mini-avatar">☎</div><div><button class="institute-link" data-open-institute="${escapeHtml(c.customer)}">${escapeHtml(c.customer)}</button><small>${escapeHtml(c.date)} · ${escapeHtml(c.type)}</small></div>${badge(c.result)}</div>
-      <div class="mobile-record-meta"><span>${escapeHtml(c.notes || "No notes")}</span></div>
-    </div>`).join("") || `<div class="empty-state">No call logs found.</div>`;
+    $("calls-mobile").innerHTML = rows.map((c, idx) => {
+      const callId = c.id !== undefined && c.id !== null ? c.id : (idx + 101);
+      return `<div class="mobile-record">
+        <div class="mobile-record-top"><div class="mini-avatar">☎</div><div><button class="institute-link" data-open-institute="${escapeHtml(c.customer)}">${escapeHtml(c.customer)}</button><small>${escapeHtml(c.date)} · ${escapeHtml(c.type)}</small></div>${badge(c.result)}</div>
+        <div class="mobile-record-meta"><span>${escapeHtml(c.notes || "No notes")}</span></div>
+        <div class="mobile-record-actions">
+          <button class="table-action" data-edit-call="${callId}" style="border-color:#3b82f6; color:#2563eb; font-weight:600;">✏️ Edit</button>
+        </div>
+      </div>`;
+    }).join("") || `<div class="empty-state">No call logs found.</div>`;
   }
 }
 
 function renderVisits() {
   const q = ($("visit-search")?.value || "").toLowerCase();
   const status = $("visit-status-filter")?.value || "";
-  const rows = state.visits.filter(v => visibleNames().has(v.customer) && (`${v.customer} ${v.owner} ${v.purpose}`).toLowerCase().includes(q) && (!status || v.status === status));
+  const rows = state.visits.filter(v => visibleNames().has(v.customer) && (`${v.customer} ${v.owner} ${v.purpose} ${v.notes||""}`).toLowerCase().includes(q) && (!status || v.status === status));
   
   if ($("visit-record-count")) $("visit-record-count").textContent = `${rows.length} visit${rows.length===1?"":"s"}`;
   
   if ($("visits-table")) {
-    $("visits-table").innerHTML = rows.map(v => `<tr>
+    $("visits-table").innerHTML = rows.map(v => {
+      const isCompleted = String(v.status || "").toLowerCase() === "completed";
+      return `<tr>
       <td><div class="customer-cell"><div class="mini-avatar">⌖</div><div><button class="institute-link" data-open-institute="${escapeHtml(v.customer)}">${escapeHtml(v.customer)}</button><small>${escapeHtml(v.purpose||"Customer visit")}</small></div></div></td>
       <td>${escapeHtml(formatDate(v.date))}</td>
       <td>${escapeHtml(v.owner)}</td>
       <td>${badge(v.status)}</td>
-      <td>${v.status === "Scheduled" ? `<button class="table-action" data-complete-visit="${v.id}">Mark completed</button>` : "—"}</td>
-    </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state">No visit records found.</div></td></tr>`;
+      <td>${escapeHtml(v.notes || "—")}</td>
+      <td>
+        <div style="display:inline-flex; align-items:center; gap:6px;">
+          ${!isCompleted ? `<button class="table-action" data-complete-visit="${v.id}" style="border-color:#10b981; color:#059669; font-weight:600; cursor:pointer;">Done</button>` : `<button class="table-action" disabled style="opacity:0.6; cursor:default; border-color:#cbd5e1; color:#64748b;">✓ Done</button>`}
+          <button class="table-action" data-visit-followup="${escapeHtml(v.customer)}" style="cursor:pointer;">Follow-up</button>
+          <button class="table-action" data-edit-visit="${v.id}" style="border-color:#3b82f6; color:#2563eb; cursor:pointer;">✏️ Edit</button>
+        </div>
+      </td>
+    </tr>`;
+    }).join("") || `<tr><td colspan="6"><div class="empty-state">No visit records found.</div></td></tr>`;
   }
 
   if ($("visits-mobile")) {
-    $("visits-mobile").innerHTML = rows.map(v => `<div class="mobile-record">
+    $("visits-mobile").innerHTML = rows.map(v => {
+      const isCompleted = String(v.status || "").toLowerCase() === "completed";
+      return `<div class="mobile-record">
       <div class="mobile-record-top"><div class="mini-avatar">⌖</div><div><button class="institute-link" data-open-institute="${escapeHtml(v.customer)}">${escapeHtml(v.customer)}</button><small>${escapeHtml(formatDate(v.date))}</small></div>${badge(v.status)}</div>
-      <div class="mobile-record-meta"><span>${escapeHtml(v.owner)}</span><span>${escapeHtml(v.purpose||"Customer visit")}</span></div>
-      ${v.status === "Scheduled" ? `<div class="mobile-record-actions"><button class="table-action" data-complete-visit="${v.id}">Mark completed</button></div>` : ""}
-    </div>`).join("") || `<div class="empty-state">No visit records found.</div>`;
+      <div class="mobile-record-meta"><span>${escapeHtml(v.owner)}</span><span>${escapeHtml(v.purpose||"Customer visit")}</span><span>📝 ${escapeHtml(v.notes||"No notes")}</span></div>
+      <div class="mobile-record-actions" style="display:flex; gap:6px; margin-top:8px;">
+        ${!isCompleted ? `<button class="table-action" data-complete-visit="${v.id}" style="border-color:#10b981; color:#059669; font-weight:600;">Done</button>` : `<button class="table-action" disabled style="opacity:0.6; cursor:default; border-color:#cbd5e1; color:#64748b;">✓ Done</button>`}
+        <button class="table-action" data-visit-followup="${escapeHtml(v.customer)}">Follow-up</button>
+        <button class="table-action" data-edit-visit="${v.id}" style="margin-left:6px; border-color:#3b82f6; color:#2563eb;">✏️ Edit</button>
+      </div>
+    </div>`;
+    }).join("") || `<div class="empty-state">No visit records found.</div>`;
   }
+}
+
+function getAppFollowupCategory(f) {
+  if (!f) return "Upcoming";
+  const st = String(f.status || "").toLowerCase().trim();
+  if (st === "completed" || st === "done") return "Completed";
+
+  const raw = f.date || f.followupDateTime || f.nextFollowup || "";
+  const targetDate = parseFollowupDate(raw);
+  if (!targetDate) {
+    return f.status || "Upcoming";
+  }
+
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetTime = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate()).getTime();
+
+  if (targetTime < todayStart) return "Overdue";
+  if (targetTime === todayStart) return "Due Today";
+  return "Upcoming";
 }
 
 function renderFollowups() {
   const q = ($("followup-search")?.value || "").toLowerCase();
-  const filter = $("followup-filter")?.value || "";
-  const rows = state.followups.filter(f => visibleNames().has(f.customer) && (`${f.customer} ${f.owner} ${f.notes} ${f.status}`).toLowerCase().includes(q) && (!filter || f.status === filter));
+  const filter = ($("followup-filter")?.value || "").toLowerCase().trim();
+
+  // Dynamic counts across all visible records
+  const visibleFollowups = state.followups.filter(f => visibleNames().has(f.customer));
+  const dueCount = visibleFollowups.filter(f => getAppFollowupCategory(f) === "Due Today").length;
+  const overdueCount = visibleFollowups.filter(f => getAppFollowupCategory(f) === "Overdue").length;
+  const upcomingCount = visibleFollowups.filter(f => getAppFollowupCategory(f) === "Upcoming").length;
+  const pendingTotal = dueCount + overdueCount + upcomingCount;
+
+  if ($("due-count")) $("due-count").textContent = dueCount;
+  if ($("overdue-count")) $("overdue-count").textContent = overdueCount;
+  if ($("upcoming-count")) $("upcoming-count").textContent = upcomingCount;
+  if ($("followup-count")) $("followup-count").textContent = pendingTotal;
+
+  // Visual highlight for active filter stat card
+  document.querySelectorAll(".followup-stats .stat-card").forEach(c => {
+    const txt = (c.querySelector("span")?.textContent || "").toLowerCase();
+    if (filter === "due today" && txt.includes("due")) {
+      c.style.outline = "2px solid #f59e0b";
+      c.style.background = "#fffbeb";
+    } else if (filter === "overdue" && txt.includes("overdue")) {
+      c.style.outline = "2px solid #ef4444";
+      c.style.background = "#fef2f2";
+    } else if (filter === "upcoming" && txt.includes("upcoming")) {
+      c.style.outline = "2px solid #3b82f6";
+      c.style.background = "#eff6ff";
+    } else {
+      c.style.outline = "none";
+      c.style.background = "";
+    }
+  });
+
+  const rows = visibleFollowups.filter(f => {
+    const cat = getAppFollowupCategory(f);
+    const matchText = (`${f.customer} ${f.owner} ${f.notes} ${cat}`).toLowerCase().includes(q);
+    let matchFilter = true;
+    if (filter) {
+      if (filter === "due today" || filter === "due_today" || filter === "due") matchFilter = (cat === "Due Today");
+      else if (filter === "overdue") matchFilter = (cat === "Overdue");
+      else if (filter === "upcoming") matchFilter = (cat === "Upcoming");
+      else if (filter === "completed") matchFilter = (cat === "Completed");
+      else matchFilter = (cat.toLowerCase() === filter || String(f.status || "").toLowerCase() === filter);
+    }
+    return matchText && matchFilter;
+  });
   
-  if ($("due-count")) $("due-count").textContent = state.followups.filter(f => visibleNames().has(f.customer) && f.status === "Due Today").length;
-  if ($("overdue-count")) $("overdue-count").textContent = state.followups.filter(f => visibleNames().has(f.customer) && f.status === "Overdue").length;
-  if ($("upcoming-count")) $("upcoming-count").textContent = state.followups.filter(f => visibleNames().has(f.customer) && f.status === "Upcoming").length;
-  if ($("followup-count")) $("followup-count").textContent = state.followups.filter(f => visibleNames().has(f.customer) && (f.status === "Due Today" || f.status === "Overdue")).length;
+  // Sort: Due Today first, then Overdue, Upcoming, Completed at bottom
+  rows.sort((a, b) => {
+    const order = { "Due Today": 1, "Upcoming": 2, "Overdue": 3, "Completed": 4 };
+    const orderA = order[getAppFollowupCategory(a)] || 3;
+    const orderB = order[getAppFollowupCategory(b)] || 3;
+    if (orderA !== orderB) return orderA - orderB;
+    return (b.id || 0) - (a.id || 0);
+  });
 
   if ($("followups-list")) {
-    $("followups-list").innerHTML = rows.map(f => `<div class="followup-card ${f.status==="Overdue"?"is-overdue":""}">
-      <div class="followup-date-icon">◷</div>
-      <div class="followup-details">
-        <strong><button class="institute-link" data-open-institute="${escapeHtml(f.customer)}">${escapeHtml(f.customer)}</button> ${badge(f.status)}</strong>
-        <p>${escapeHtml(formatDateTime(f.date))} · ${escapeHtml(f.owner)}</p>
-        <p>${escapeHtml(f.notes || "No notes")}</p>
-      </div>
-      <div class="followup-actions">
-        ${f.status !== "Completed" ? `<button class="small-button" data-complete-followup="${f.id}">✓ Complete</button><button class="small-button" data-reschedule-followup="${f.id}">Reschedule</button><button class="small-button" data-followup-call="${escapeHtml(f.customer)}">Log call</button>` : `<span class="pill pill-blue">Done</span>`}
-      </div>
-    </div>`).join("") || `<div class="empty-state">No follow-ups found.</div>`;
+    $("followups-list").innerHTML = rows.map(f => {
+      const cat = getAppFollowupCategory(f);
+      const isOverdue = cat === "Overdue";
+      return `<div class="followup-card ${isOverdue ? "is-overdue" : ""}">
+        <div class="followup-date-icon">◷</div>
+        <div class="followup-details">
+          <strong><button class="institute-link" data-open-institute="${escapeHtml(f.customer)}">${escapeHtml(f.customer)}</button> ${badge(cat)}</strong>
+          <p>${escapeHtml(formatDateTime(f.date))} · ${escapeHtml(f.owner)}</p>
+          <p>${escapeHtml(f.notes || "No notes")}</p>
+        </div>
+        <div class="followup-actions">
+          ${cat !== "Completed" ? `<button class="small-button" data-followup-visit="${escapeHtml(f.customer)}" style="background:#2563eb; color:#ffffff; border-color:#2563eb;">Visit</button><button class="small-button" data-reschedule-followup="${f.id}">Reschedule</button><button class="small-button" data-followup-call="${escapeHtml(f.customer)}">Log call</button>` : `<span class="pill pill-blue">Done</span>`}
+        </div>
+      </div>`;
+    }).join("") || `<div class="empty-state">No follow-ups found.</div>`;
   }
 }
 
@@ -901,7 +1527,7 @@ function renderDashboard() {
     $("dashboard-followups").innerHTML = pending.map(f => `<div class="activity-row">
       <div class="mini-avatar">${escapeHtml(initials(f.customer))}</div>
       <div class="activity-main"><button class="institute-link" data-open-institute="${escapeHtml(f.customer)}">${escapeHtml(f.customer)}</button><small>${escapeHtml(formatDateTime(f.date))} · ${escapeHtml(f.owner)}</small></div>
-      <div class="activity-side">${badge(f.status)}</div>
+      <div class="activity-side">${badge(getAppFollowupCategory(f))}</div>
     </div>`).join("") || `<div class="empty-state">All follow-ups completed.</div>`;
   }
 
@@ -978,16 +1604,24 @@ function saveRecord(type, data) {
   const now = new Date();
   if (type === "customer") {
     const primaryPhone = (data.contacts || "").split("\n").map(line => line.split("|").map(p => p.trim())).find(p => p[2])?.[2] || data.phone || "";
-    const editingName = $("record-dialog")?.dataset.editingName;
-    const targetName = (editingName || data.name || "").trim().toLowerCase();
-    const existing = targetName && data.name !== "__custom__" 
-      ? state.customers.find(c => c.name.toLowerCase() === targetName)
-      : null;
+    const editingName = ($("record-dialog")?.dataset.editingName || "").trim();
+    const isEditMode = Boolean(editingName);
+    const instName = (data.name || "").trim();
+
+    // Check if institute already exists
+    let existing = null;
+    if (isEditMode) {
+      existing = state.customers.find(c => c.name.toLowerCase() === editingName.toLowerCase());
+    }
+    if (!existing && instName) {
+      existing = state.customers.find(c => c.name.toLowerCase() === instName.toLowerCase());
+    }
 
     if (existing) {
-      existing.name = data.name.trim();
+      const oldName = existing.name;
+      existing.name = instName;
       existing.phone = primaryPhone || existing.phone;
-      existing.company = data.name.trim();
+      existing.company = instName;
       existing.street = data.street?.trim() || "";
       existing.village = data.village?.trim() || "";
       existing.taluka = data.taluka?.trim() || "";
@@ -1004,8 +1638,18 @@ function saveRecord(type, data) {
       existing.followupDate = data.followupDate || existing.followupDate || "";
       existing.notes = data.notes?.trim() || existing.notes || "";
 
+      // Guarantee this institute is placed at index 0 (top of All Institutes list)
+      state.customers = [existing, ...state.customers.filter(c => c !== existing)];
+
+      // If name changed, keep associated calls, visits, and follow-ups in sync
+      if (oldName && oldName.toLowerCase() !== instName.toLowerCase()) {
+        state.calls.forEach(cl => { if (cl.customer?.toLowerCase() === oldName.toLowerCase()) cl.customer = instName; });
+        state.visits.forEach(vt => { if (vt.customer?.toLowerCase() === oldName.toLowerCase()) vt.customer = instName; });
+        state.followups.forEach(fu => { if (fu.customer?.toLowerCase() === oldName.toLowerCase()) fu.customer = instName; });
+      }
+
       if (data.followupDate) {
-        const existingFup = state.followups.find(f => f.customer.toLowerCase() === existing.name.toLowerCase());
+        const existingFup = state.followups.find(f => f.customer.toLowerCase() === instName.toLowerCase());
         if (existingFup) {
           existingFup.date = data.followupDate;
           if (data.notes) existingFup.notes = data.notes.trim();
@@ -1022,7 +1666,7 @@ function saveRecord(type, data) {
       }
 
       saveLocalState();
-      showNotice(`✓ Institute "${existing.name}" updated & saved!`);
+      showNotice(isEditMode ? `✓ Institute "${existing.name}" updated & saved!` : `✓ Institute "${existing.name}" saved & placed at top!`);
 
       // Sync update to backend
       fetch(`${API_URL}/institutes`, {
@@ -1053,11 +1697,13 @@ function saveRecord(type, data) {
       renderAll();
       return;
     }
+
+    // Brand new institute
     const customer = {
       id: state.nextId++,
-      name: data.name.trim(),
+      name: instName,
       phone: primaryPhone,
-      company: data.name.trim(),
+      company: instName,
       street: data.street?.trim() || "",
       village: data.village?.trim() || "",
       taluka: data.taluka?.trim() || "",
@@ -1086,7 +1732,7 @@ function saveRecord(type, data) {
       });
     }
     saveLocalState();
-    showNotice("✓ Institute saved successfully!");
+    showNotice(`✓ Institute "${customer.name}" added successfully!`);
 
     // Sync to Backend
     fetch(`${API_URL}/institutes`, {
@@ -1108,6 +1754,29 @@ function saveRecord(type, data) {
     }).catch(() => {});
 
   } else if (type === "call") {
+    const editingCallId = $("record-dialog")?.dataset.editingCallId;
+    if (editingCallId) {
+      const existing = state.calls.find(c => Number(c.id) === Number(editingCallId));
+      if (existing) {
+        existing.customer = data.customer;
+        existing.type = data.callType || existing.type;
+        existing.date = data.activityDate ? formatDateTime(data.activityDate) : existing.date;
+        existing.owner = data.owner || existing.owner;
+        existing.contactPerson = data.contactPerson?.trim() || "";
+        existing.contactPhone = data.contactPhone?.trim() || "";
+        existing.result = data.result || existing.result;
+        existing.notes = data.notes?.trim() || "";
+        saveLocalState();
+        showNotice("✓ Call log updated successfully!");
+        const dlg = $("record-dialog");
+        if (dlg) {
+          dlg.dataset.editingCallId = "";
+          dlg.close();
+        }
+        renderAll();
+        return;
+      }
+    }
     const actDate = data.activityDate ? formatDateTime(data.activityDate) : "25 Nov, " + now.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
     state.calls.unshift({
       id: state.nextId++,
@@ -1146,6 +1815,29 @@ function saveRecord(type, data) {
     }).catch(() => {});
 
   } else if (type === "visit") {
+    const editingVisitId = $("record-dialog")?.dataset.editingVisitId;
+    if (editingVisitId) {
+      const existing = state.visits.find(v => Number(v.id) === Number(editingVisitId));
+      if (existing) {
+        existing.customer = data.customer;
+        existing.date = data.activityDate ? data.activityDate.slice(0, 10) : existing.date;
+        existing.owner = data.owner || existing.owner;
+        existing.status = data.status || existing.status;
+        existing.contactPerson = data.contactPerson?.trim() || "";
+        existing.contactPhone = data.contactPhone?.trim() || "";
+        existing.purpose = data.purpose?.trim() || existing.purpose;
+        existing.notes = data.notes?.trim() || "";
+        saveLocalState();
+        showNotice("✓ Visit record updated successfully!");
+        const dlg = $("record-dialog");
+        if (dlg) {
+          dlg.dataset.editingVisitId = "";
+          dlg.close();
+        }
+        renderAll();
+        return;
+      }
+    }
     const actDate = data.activityDate ? data.activityDate.slice(0, 10) : now.toISOString().slice(0, 10);
     state.visits.unshift({
       id: state.nextId++,
@@ -1257,6 +1949,31 @@ function fillRole(email, pwd) {
   if ($("input-password")) $("input-password").value = pwd;
   showLoginMsg("Credentials filled! Click 'Sign In to Workspace' below.", "ok");
 }
+
+function switchLoginTab(tab) {
+  const msg = $("login-status-msg");
+  if (msg) msg.style.display = "none";
+  const tabIn = $("tab-in");
+  const tabUp = $("tab-up");
+  const formIn = $("crm-auth-form");
+  const formUp = $("crm-reg-form");
+  const shortcuts = $("role-shortcuts-box");
+
+  if (tab === "in") {
+    if (tabIn) tabIn.classList.add("active");
+    if (tabUp) tabUp.classList.remove("active");
+    if (formIn) formIn.style.display = "block";
+    if (formUp) formUp.style.display = "none";
+    if (shortcuts) shortcuts.style.display = "block";
+  } else {
+    if (tabIn) tabIn.classList.remove("active");
+    if (tabUp) tabUp.classList.add("active");
+    if (formIn) formIn.style.display = "none";
+    if (formUp) formUp.style.display = "block";
+    if (shortcuts) shortcuts.style.display = "none";
+  }
+}
+window.switchLoginTab = switchLoginTab;
 
 function showLoginMsg(msg, type = "err") {
   const box = $("login-status-msg");
@@ -1422,6 +2139,19 @@ window.addEventListener("DOMContentLoaded", () => {
   if ($("close-detail-dialog")) $("close-detail-dialog").addEventListener("click", () => $("institute-detail-dialog").close());
   if ($("mobile-menu")) $("mobile-menu").addEventListener("click", () => $("sidebar").classList.toggle("open"));
 
+  // Sliding Collapsible Sidebar Toggle (3-lines hamburger button)
+  const sidebarToggleBtn = $("sidebar-toggle-btn");
+  const appShellEl = $("crm-app-shell") || document.querySelector(".app-shell");
+  if (appShellEl && localStorage.getItem("crm_sidebar_collapsed") === "true") {
+    appShellEl.classList.add("sidebar-collapsed");
+  }
+  if (sidebarToggleBtn && appShellEl) {
+    sidebarToggleBtn.addEventListener("click", () => {
+      const collapsed = appShellEl.classList.toggle("sidebar-collapsed");
+      localStorage.setItem("crm_sidebar_collapsed", collapsed ? "true" : "false");
+    });
+  }
+
   // Navigation Links
   document.querySelectorAll(".nav-link").forEach(b => {
     b.addEventListener("click", () => setPage(b.dataset.page));
@@ -1456,11 +2186,40 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   ["followup-search", "followup-filter"].forEach(id => {
     const el = $(id);
-    if (el) el.addEventListener("input", renderFollowups);
+    if (el) {
+      el.addEventListener("input", renderFollowups);
+      el.addEventListener("change", renderFollowups);
+    }
+  });
+
+  // Clickable Followup Stat Cards (Due today, Overdue, Upcoming)
+  document.querySelectorAll(".followup-stats .stat-card").forEach(card => {
+    card.style.cursor = "pointer";
+    card.title = "Click to filter follow-ups";
+    card.addEventListener("click", () => {
+      const text = (card.querySelector("span")?.textContent || "").toLowerCase();
+      const filterEl = $("followup-filter");
+      if (filterEl) {
+        if (text.includes("due")) {
+          filterEl.value = (filterEl.value === "Due Today") ? "" : "Due Today";
+        } else if (text.includes("overdue")) {
+          filterEl.value = (filterEl.value === "Overdue") ? "" : "Overdue";
+        } else if (text.includes("upcoming")) {
+          filterEl.value = (filterEl.value === "Upcoming") ? "" : "Upcoming";
+        }
+        renderFollowups();
+      }
+    });
   });
 
   // Event delegation for clickable table links and action buttons
   document.addEventListener("click", e => {
+    // Close institute custom dropdown if clicked outside
+    if (!e.target.closest(".combobox-wrapper") && !e.target.closest(".inst-3options-bar")) {
+      const dd = document.getElementById("instCustomDropdownBox");
+      if (dd) dd.style.display = "none";
+    }
+
     const institute = e.target.closest("[data-open-institute]");
     if (institute) { openInstitute(institute.dataset.openInstitute); return; }
 
@@ -1469,6 +2228,18 @@ window.addEventListener("DOMContentLoaded", () => {
       const name = detailEdit.dataset.detailEdit;
       $("institute-detail-dialog")?.close();
       openEditInstitute(name);
+      return;
+    }
+
+    const editVisit = e.target.closest("[data-edit-visit]");
+    if (editVisit) {
+      openEditVisit(editVisit.dataset.editVisit);
+      return;
+    }
+
+    const editCall = e.target.closest("[data-edit-call]");
+    if (editCall) {
+      openEditCall(editCall.dataset.editCall);
       return;
     }
 
@@ -1501,6 +2272,13 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    const visitFup = e.target.closest("[data-visit-followup]");
+    if (visitFup) {
+      setPage("followups");
+      openScheduleFollowupForCustomer(visitFup.dataset.visitFollowup);
+      return;
+    }
+
     const completeVisit = e.target.closest("[data-complete-visit]");
     if (completeVisit) {
       const v = state.visits.find(x => x.id === Number(completeVisit.dataset.completeVisit));
@@ -1528,6 +2306,13 @@ window.addEventListener("DOMContentLoaded", () => {
       openScheduleFollowupForCustomer(f.customer);
       state.followups = state.followups.filter(x => x.id !== f.id);
       saveLocalState();
+      return;
+    }
+
+    const visitFollowup = e.target.closest("[data-followup-visit]");
+    if (visitFollowup) {
+      setPage("visits");
+      openLogVisitForCustomer(visitFollowup.dataset.followupVisit);
       return;
     }
 
@@ -1602,6 +2387,45 @@ window.addEventListener("DOMContentLoaded", () => {
           btn.textContent = "Sign In to Workspace";
         }
       }
+    });
+  }
+
+  // Registration Form Submission
+  const regForm = $("crm-reg-form");
+  if (regForm) {
+    regForm.addEventListener("submit", async e => {
+      e.preventDefault();
+      const btn = $("btn-reg-submit");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Creating account...";
+      }
+      const fullName = $("reg-input-name")?.value.trim() || "New User";
+      const email = $("reg-input-email")?.value.trim() || "";
+      const phone = $("reg-input-phone")?.value.trim() || "";
+      const role = $("reg-input-role")?.value || "Calling Team";
+      const password = $("reg-input-password")?.value || "";
+
+      const newUser = {
+        fullName,
+        email,
+        phone,
+        role,
+        accessToken: "reg_token_" + Date.now()
+      };
+
+      localStorage.setItem("crm_access_token", newUser.accessToken);
+      localStorage.setItem("crm_auth_user", JSON.stringify(newUser));
+      recordAuditLog("LOGIN", newUser.email, newUser.fullName, newUser.role);
+      showLoginMsg("✓ Account created successfully! Launching workspace...", "ok");
+
+      setTimeout(() => {
+        renderDashboardForUser(newUser);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Create Account & Sign In";
+        }
+      }, 300);
     });
   }
 

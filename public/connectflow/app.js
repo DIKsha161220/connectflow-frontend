@@ -483,6 +483,38 @@ function openEditInstitute(name) {
   if (dlg) dlg.showModal();
 }
 
+function openEditVisit(id) {
+  const v = state.visits.find(x => Number(x.id) === Number(id));
+  if (!v) return;
+
+  if ($("dialog-title")) $("dialog-title").textContent = "Edit Visit Record";
+  const dlg = $("record-dialog");
+  if (dlg) {
+    dlg.dataset.type = "visit";
+    dlg.dataset.editingVisitId = String(v.id);
+  }
+
+  openDialog("visit");
+  const form = $("record-form");
+  if (form) {
+    const setVal = (fieldName, val) => {
+      const el = form.querySelector(`[name="${fieldName}"]`);
+      if (el) el.value = val || "";
+    };
+    setVal("customer", v.customer);
+    setVal("activityDate", v.date ? (v.date.includes("T") ? v.date.slice(0, 16) : `${v.date}T10:00`) : "");
+    setVal("owner", v.owner || "Amit Patil");
+    setVal("status", v.status || "Scheduled");
+    setVal("contactPerson", v.contactPerson || "");
+    setVal("contactPhone", v.contactPhone || "");
+    setVal("purpose", v.purpose || "Customer visit");
+    setVal("notes", v.notes || "");
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.textContent = "Update visit";
+  }
+}
+
 function field(label, name, kind="text", opts=[], full=false, required=false, placeholder="") {
   let control = "";
   if (kind === "select") {
@@ -617,7 +649,7 @@ function renderCalls() {
 function renderVisits() {
   const q = ($("visit-search")?.value || "").toLowerCase();
   const status = $("visit-status-filter")?.value || "";
-  const rows = state.visits.filter(v => visibleNames().has(v.customer) && (`${v.customer} ${v.owner} ${v.purpose}`).toLowerCase().includes(q) && (!status || v.status === status));
+  const rows = state.visits.filter(v => visibleNames().has(v.customer) && (`${v.customer} ${v.owner} ${v.purpose} ${v.notes||""}`).toLowerCase().includes(q) && (!status || v.status === status));
   
   if ($("visit-record-count")) $("visit-record-count").textContent = `${rows.length} visit${rows.length===1?"":"s"}`;
   
@@ -627,15 +659,24 @@ function renderVisits() {
       <td>${escapeHtml(formatDate(v.date))}</td>
       <td>${escapeHtml(v.owner)}</td>
       <td>${badge(v.status)}</td>
-      <td>${v.status === "Scheduled" ? `<button class="table-action" data-complete-visit="${v.id}">Mark completed</button>` : "—"}</td>
-    </tr>`).join("") || `<tr><td colspan="5"><div class="empty-state">No visit records found.</div></td></tr>`;
+      <td>${escapeHtml(v.notes || "—")}</td>
+      <td>
+        <div style="display:inline-flex; align-items:center; gap:6px;">
+          <button class="table-action" data-visit-followup="${escapeHtml(v.customer)}">Follow-up</button>
+          <button class="table-action" data-edit-visit="${v.id}" style="border-color:#3b82f6; color:#2563eb;">✏️ Edit</button>
+        </div>
+      </td>
+    </tr>`).join("") || `<tr><td colspan="6"><div class="empty-state">No visit records found.</div></td></tr>`;
   }
 
   if ($("visits-mobile")) {
     $("visits-mobile").innerHTML = rows.map(v => `<div class="mobile-record">
       <div class="mobile-record-top"><div class="mini-avatar">⌖</div><div><button class="institute-link" data-open-institute="${escapeHtml(v.customer)}">${escapeHtml(v.customer)}</button><small>${escapeHtml(formatDate(v.date))}</small></div>${badge(v.status)}</div>
-      <div class="mobile-record-meta"><span>${escapeHtml(v.owner)}</span><span>${escapeHtml(v.purpose||"Customer visit")}</span></div>
-      ${v.status === "Scheduled" ? `<div class="mobile-record-actions"><button class="table-action" data-complete-visit="${v.id}">Mark completed</button></div>` : ""}
+      <div class="mobile-record-meta"><span>${escapeHtml(v.owner)}</span><span>${escapeHtml(v.purpose||"Customer visit")}</span><span>📝 ${escapeHtml(v.notes||"No notes")}</span></div>
+      <div class="mobile-record-actions">
+        <button class="table-action" data-visit-followup="${escapeHtml(v.customer)}">Follow-up</button>
+        <button class="table-action" data-edit-visit="${v.id}" style="margin-left:6px; border-color:#3b82f6; color:#2563eb;">✏️ Edit</button>
+      </div>
     </div>`).join("") || `<div class="empty-state">No visit records found.</div>`;
   }
 }
@@ -659,7 +700,7 @@ function renderFollowups() {
         <p>${escapeHtml(f.notes || "No notes")}</p>
       </div>
       <div class="followup-actions">
-        ${f.status !== "Completed" ? `<button class="small-button" data-complete-followup="${f.id}">✓ Complete</button><button class="small-button" data-reschedule-followup="${f.id}">Reschedule</button><button class="small-button" data-followup-call="${escapeHtml(f.customer)}">Log call</button>` : `<span class="pill pill-blue">Done</span>`}
+        ${f.status !== "Completed" ? `<button class="small-button" data-followup-visit="${escapeHtml(f.customer)}" style="background:#2563eb; color:#ffffff; border-color:#2563eb;">Visit</button><button class="small-button" data-reschedule-followup="${f.id}">Reschedule</button><button class="small-button" data-followup-call="${escapeHtml(f.customer)}">Log call</button>` : `<span class="pill pill-blue">Done</span>`}
       </div>
     </div>`).join("") || `<div class="empty-state">No follow-ups found.</div>`;
   }
@@ -904,6 +945,29 @@ function saveRecord(type, data) {
     }).catch(() => {});
 
   } else if (type === "visit") {
+    const editingVisitId = $("record-dialog")?.dataset.editingVisitId;
+    if (editingVisitId) {
+      const existing = state.visits.find(v => Number(v.id) === Number(editingVisitId));
+      if (existing) {
+        existing.customer = data.customer;
+        existing.date = data.activityDate ? data.activityDate.slice(0, 10) : existing.date;
+        existing.owner = data.owner || existing.owner;
+        existing.status = data.status || existing.status;
+        existing.contactPerson = data.contactPerson?.trim() || "";
+        existing.contactPhone = data.contactPhone?.trim() || "";
+        existing.purpose = data.purpose?.trim() || existing.purpose;
+        existing.notes = data.notes?.trim() || "";
+        saveLocalState();
+        showNotice("✓ Visit record updated successfully!");
+        const dlg = $("record-dialog");
+        if (dlg) {
+          dlg.dataset.editingVisitId = "";
+          dlg.close();
+        }
+        renderAll();
+        return;
+      }
+    }
     const actDate = data.activityDate ? data.activityDate.slice(0, 10) : now.toISOString().slice(0, 10);
     state.visits.unshift({
       id: state.nextId++,
@@ -1211,6 +1275,12 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    const editVisit = e.target.closest("[data-edit-visit]");
+    if (editVisit) {
+      openEditVisit(editVisit.dataset.editVisit);
+      return;
+    }
+
     const editCust = e.target.closest("[data-edit-customer]");
     if (editCust) {
       openEditInstitute(editCust.dataset.editCustomer);
@@ -1264,6 +1334,17 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    const visitFup = e.target.closest("[data-visit-followup]");
+    if (visitFup) {
+      setPage("followups");
+      openDialog("followup");
+      const f = $("dialog-fields");
+      if (f && f.querySelector('[name="customer"]')) {
+        f.querySelector('[name="customer"]').value = visitFup.dataset.visitFollowup;
+      }
+      return;
+    }
+
     const completeVisit = e.target.closest("[data-complete-visit]");
     if (completeVisit) {
       const v = state.visits.find(x => x.id === Number(completeVisit.dataset.completeVisit));
@@ -1298,6 +1379,25 @@ window.addEventListener("DOMContentLoaded", () => {
       }
       state.followups = state.followups.filter(x => x.id !== f.id);
       saveLocalState();
+      return;
+    }
+
+    const visitFollowup = e.target.closest("[data-followup-visit]");
+    if (visitFollowup) {
+      const name = visitFollowup.dataset.followupVisit;
+      setPage("visits");
+      openDialog("visit");
+      const f = $("dialog-fields");
+      if (f) {
+        if (f.querySelector('[name="customer"]')) f.querySelector('[name="customer"]').value = name;
+        const c = customerByName(name);
+        if (c) {
+          const parts = (c.contacts||"").split("\n")[0].split("|").map(x => x.trim());
+          if (f.querySelector('[name="contactPerson"]')) f.querySelector('[name="contactPerson"]').value = parts[0] || "";
+          if (f.querySelector('[name="contactPhone"]')) f.querySelector('[name="contactPhone"]').value = parts[2] || c.phone || "";
+          if (f.querySelector('[name="owner"]')) f.querySelector('[name="owner"]').value = c.owner || activeRole().user;
+        }
+      }
       return;
     }
 
