@@ -440,7 +440,9 @@ async function renderLoginLogsPage() {
   };
 
   try {
-    const res = await fetch(`${API_URL}/auth/logs`, { signal: AbortSignal.timeout(2000) });
+    const token = localStorage.getItem("crm_access_token");
+    const headers = token ? { "Authorization": `Bearer ${token}` } : {};
+    const res = await fetch(`${API_URL}/auth/logs`, { headers, signal: AbortSignal.timeout(8000) });
     const json = await res.json();
     if (json.success && Array.isArray(json.data) && json.data.length > 0) {
       tbody.innerHTML = formatLogRows(json.data);
@@ -1980,6 +1982,7 @@ function showLoginMsg(msg, type = "err") {
   if (!box) return;
   box.textContent = msg;
   box.className = "login-msg " + type;
+  box.style.display = "block";
 }
 
 function checkAuthSession() {
@@ -2432,8 +2435,9 @@ window.addEventListener("DOMContentLoaded", () => {
   // Logout Button Action
   const logoutBtn = $("btn-do-logout");
   if (logoutBtn) {
-    logoutBtn.addEventListener("click", async () => {
+    logoutBtn.addEventListener("click", () => {
       const userStr = localStorage.getItem("crm_auth_user");
+      const token = localStorage.getItem("crm_access_token");
       let user = null;
       if (userStr) {
         try { user = JSON.parse(userStr); } catch(e) {}
@@ -2443,20 +2447,23 @@ window.addEventListener("DOMContentLoaded", () => {
         recordAuditLog("LOGOUT", user.email, user.fullName, user.role);
       }
 
-      try {
-        await fetch(`${API_URL}/auth/logout`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: user ? user.email : null })
-        });
-      } catch(e) {}
-
+      // Immediately clear local session and return to login screen (never block UI on network)
       localStorage.removeItem("crm_auth_user");
       localStorage.removeItem("crm_access_token");
 
-      if ($("login-overlay")) $("login-overlay").style.display = "flex";
       if ($("crm-app-shell")) $("crm-app-shell").style.display = "none";
+      if ($("login-overlay")) $("login-overlay").style.display = "flex";
       showLoginMsg("You have been safely logged out.", "ok");
+
+      // Notify backend in background (fire-and-forget with timeout)
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      fetch(`${API_URL}/auth/logout`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ email: user ? user.email : null }),
+        signal: AbortSignal.timeout(5000)
+      }).catch(() => {});
     });
   }
 
