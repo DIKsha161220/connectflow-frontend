@@ -47,8 +47,9 @@ function parseFollowupDate(raw) {
   return null;
 }
 
-// ConnectFlow Express Backend API
-const API_URL = "http://localhost:5000/api";
+// ConnectFlow Backend API
+const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+const API_URL = isLocal ? "http://localhost:8080/api" : "https://connectflow-springboot-backend-1.onrender.com/api";
 
 const roles = {
   admin: {label:"Administrative", user:"Admin User", initials:"AD", permissions:["dashboard","customers","calls","visits","followups","loginlogs"], canAddInstitute:true, canCall:true, canVisit:true, scope:"all"},

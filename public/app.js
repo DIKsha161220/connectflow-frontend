@@ -49,7 +49,7 @@ function parseFollowupDate(raw) {
 
 // ConnectFlow Backend API (Spring Boot in d:\CRM-BACKEND12)
 const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const API_URL = isLocal ? "http://localhost:8080/api" : "/api";
+const API_URL = isLocal ? "http://localhost:8080/api" : "https://connectflow-springboot-backend-1.onrender.com/api";
 
 // Roles definition
 const roles = {
@@ -2350,7 +2350,7 @@ window.addEventListener("DOMContentLoaded", () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email, password }),
-          signal: AbortSignal.timeout(2500)
+          signal: AbortSignal.timeout(15000)
         });
         const json = await res.json();
         if (res.ok && json.success) {
